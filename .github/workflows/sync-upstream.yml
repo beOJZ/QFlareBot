@@ -23,11 +23,6 @@ on:
         type: boolean
         required: false
         default: false
-      initial_fallback:
-        description: '应急模式：拉取线上插件清单失败时回退到仓库内置清单'
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: write
@@ -102,18 +97,24 @@ jobs:
       - name: Build framework and plugins
         run: pnpm build
 
-      - name: Prepare manifest and deploy to Cloudflare Workers
+      - name: Prepare manifest from live D1 and deploy to Cloudflare Workers
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           MANIFEST_URL: ${{ secrets.MANIFEST_URL }}
           MANIFEST_TOKEN: ${{ secrets.MANIFEST_TOKEN }}
-          MANIFEST_FALLBACK: ${{ inputs.initial_fallback == true && '1' || '' }}
-          CF_WORKER_NAME: ${{ inputs.initial_fallback == true && 'qqbot' || '' }}
-          CF_KV_ID: ${{ inputs.initial_fallback == true && secrets.CF_KV_ID || '' }}
-          CF_D1_ID: ${{ inputs.initial_fallback == true && secrets.CF_D1_ID || '' }}
-          CF_R2_NAME: ${{ inputs.initial_fallback == true && 'none' || '' }}
-          BOOTSTRAP_REDEPLOY: ${{ inputs.initial_fallback == true && 'true' || '' }}
         run: |
           pnpm --filter @qqbot/seed run manifest:prepare
-          pnpm --filter @qqbot/seed run manifest:deploy
+          pnpm --filter @qqbot/seed exec wrangler deploy --config wrangler.generated.jsonc
+
+      - name: Verify live health check
+        env:
+          MANIFEST_URL: ${{ secrets.MANIFEST_URL }}
+        run: |
+          BASE_URL="${MANIFEST_URL%/admin/build-manifest}"
+          for i in 1 2 3 4 5; do
+            RESP=$(curl -fsS "${BASE_URL}/healthz?plugins=1") && echo "$RESP" && exit 0
+            sleep 2
+          done
+          echo "Health check failed"
+          exit 1
